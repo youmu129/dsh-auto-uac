@@ -4,15 +4,14 @@ Run PowerShell as administrator from DSH with **one UAC confirmation**: turn on 
 
 ## Usage
 
-1. Open **Settings → General** and find **Admin elevation (admin_pwsh)** in the display group, beside the default permission row.
-2. Turn the switch on. Windows shows one UAC prompt (PowerShell, published by Microsoft Windows); click **Yes**.
-3. The `admin_pwsh` tool appears in the agent's tool list. Use it exactly like `pwsh`:
+1. In the composer tool row (below the conversation, beside the sandbox permission picker), click the **Admin** toggle — or use the detail row in **Settings → General** (display group). Turning it on shows one UAC prompt (PowerShell, published by Microsoft Windows); click **Yes**. While the prompt is pending the toggle reads "UAC…" and can be clicked again to cancel.
+2. The `admin_pwsh` tool appears in the agent's tool list. Use it exactly like `pwsh`:
 
    - `description` / `command` (required), `workdir`, `timeoutMs` (default 120000, cap 600000), `run_in_background`.
    - Foreground commands that outlive their timeout move to background jobs; collect with `job_output`, stop with `job_kill`.
    - Non-zero exits report `[exit code: N]`; a force-killed command settles as `[exit code: 1]`.
 
-4. Turn the switch off when finished. The broker stops immediately.
+3. Turn the toggle off when finished. The broker stops immediately.
 
 `admin_pwsh` has no `sandbox_permissions` / `justification` arguments: broker execution is never confined by the DSH file sandbox. In **read-only** sessions the tool refuses to run. Under **Auto review**, every call is reviewed like any other tool call.
 

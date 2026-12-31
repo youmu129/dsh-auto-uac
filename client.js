@@ -1,8 +1,11 @@
 /**
- * dsh-auto-uac Client half: the elevation switch row in General Settings'
- * display group, beside the default permission row. Talks to the Host over
- * same-origin authenticated routes (/admin-uac/*). Own markup and styles;
- * host theme tokens only.
+ * dsh-auto-uac Client half.
+ *
+ * Two surfaces over the same Host routes (/admin-uac/*):
+ * - the primary switch: a compact toggle in the composer tool row
+ *   (conversation.input.left), beside the sandbox permission picker;
+ * - a detail row in General Settings' display group with the risk notice.
+ * Own markup and styles; host theme tokens only.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-auto-uac',
@@ -18,6 +21,12 @@ window.__ModuleLoader__.load({
       risk: 'While on, any process of this Windows user can reach the elevation broker. Turn it off when finished.',
       errorHint: 'Turn the switch off and on again to retry (one UAC).',
       switchLabel: 'Admin elevation',
+      composerLabel: 'Admin',
+      composerStarting: 'UAC…',
+      composerTitleOff: 'Admin elevation off — click to enable (one UAC prompt)',
+      composerTitleOn: 'Admin elevation on — admin_pwsh runs as administrator without UAC. Click to turn off.',
+      composerTitleStarting: 'Waiting for the UAC confirmation — click to cancel',
+      composerTitleError: 'Admin elevation failed — click to retry (one UAC)',
     };
     const ZH = {
       title: '管理员提权（admin_pwsh）',
@@ -27,6 +36,12 @@ window.__ModuleLoader__.load({
       risk: '开启期间，本 Windows 用户的任何进程都可访问提权 broker；用完请关闭。',
       errorHint: '关闭再打开开关可重试（一次 UAC）。',
       switchLabel: '管理员提权',
+      composerLabel: '管理员',
+      composerStarting: '等待UAC…',
+      composerTitleOff: '管理员提权已关闭——点击开启（一次 UAC 确认）',
+      composerTitleOn: '管理员提权已开启——admin_pwsh 免 UAC 以管理员执行；点击关闭',
+      composerTitleStarting: '等待 UAC 确认——点击取消',
+      composerTitleError: '管理员提权失败——点击重试（一次 UAC）',
     };
 
     const CSS = `
@@ -43,7 +58,27 @@ window.__ModuleLoader__.load({
 .auac-switch:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
 .auac-thumb { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--dsw-alias-bg-base); transition: transform 120ms ease; }
 .auac-switch[aria-checked='true'] .auac-thumb { transform: translateX(18px); }
+.auac-toggle { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border: none; border-radius: var(--dsw-radius-md, 8px); background: transparent; font: inherit; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+@media (hover: hover) { .auac-toggle:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); } }
+.auac-toggle:disabled { cursor: default; opacity: 0.6; }
+.auac-toggle:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.auac-toggle[data-state='on'] { color: var(--dsw-alias-brand-primary); }
+.auac-toggle[data-state='starting'] { color: var(--dsw-alias-state-warn-primary); }
+.auac-toggle[data-state='error'] { color: var(--dsw-alias-state-error-primary); }
+.auac-toggle svg { flex: none; }
 `;
+
+    const SHIELD_PATH = 'M8 1 L14 3.2 V8 C14 11.8 11.6 14.2 8 15 C4.4 14.2 2 11.8 2 8 V3.2 Z';
+    function Shield({ filled }) {
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': true },
+        h('path', {
+          d: SHIELD_PATH,
+          fill: filled ? 'currentColor' : 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.3,
+          strokeLinejoin: 'round',
+        }));
+    }
 
     return {
       inject: ['slots', 'locale'],
@@ -57,7 +92,8 @@ window.__ModuleLoader__.load({
           return () => { for (const off of offs) off(); };
         }, 'auto-uac locale');
 
-        function AdminUacRow() {
+        /** Shared state + toggle logic for both surfaces. */
+        function useAdminUac() {
           React.useSyncExternalStore(ctx.locale.subscribe, ctx.locale.getSnapshot);
           const [view, setView] = React.useState(null);
           const [busy, setBusy] = React.useState(false);
@@ -77,7 +113,7 @@ window.__ModuleLoader__.load({
 
           const state = view?.state ?? 'off';
           const checked = state === 'on' || state === 'starting';
-          // While starting, the switch stays operable so the user can cancel
+          // While starting, the control stays operable so the user can cancel
           // a pending UAC wait from the UI (the host aborts the readiness poll).
           const disabled = busy || view === null;
 
@@ -94,6 +130,35 @@ window.__ModuleLoader__.load({
             void refresh();
           }, [checked, disabled, refresh]);
 
+          return { view, state, checked, disabled, toggle, t };
+        }
+
+        /** Primary surface: compact toggle in the composer tool row. */
+        function AdminUacToggle() {
+          const { state, checked, disabled, toggle } = useAdminUac();
+          const title = state === 'on' ? t('composerTitleOn')
+            : state === 'starting' ? t('composerTitleStarting')
+            : state === 'error' ? t('composerTitleError')
+            : t('composerTitleOff');
+          const label = state === 'starting' ? t('composerStarting') : t('composerLabel');
+          return h(React.Fragment, null,
+            h('style', null, CSS),
+            h('button', {
+              type: 'button',
+              className: 'auac-toggle',
+              'data-state': state,
+              'aria-pressed': checked,
+              'aria-label': t('switchLabel'),
+              title,
+              disabled,
+              onClick: () => void toggle(),
+            }, h(Shield, { filled: checked }), label),
+          );
+        }
+
+        /** Detail surface: General Settings row with the risk notice. */
+        function AdminUacRow() {
+          const { view, state, checked, disabled, toggle } = useAdminUac();
           let desc;
           let descClass = 'auac-desc';
           if (state === 'starting') desc = t('starting');
@@ -121,6 +186,13 @@ window.__ModuleLoader__.load({
             ),
           );
         }
+
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'auto-uac',
+          order: 10,
+          label: () => t('switchLabel'),
+        }, AdminUacToggle));
 
         ctx.slots.inject('settings.general.group.display.item', () => ctx.slots.register({
           name: 'settings.general.group.display.item',
