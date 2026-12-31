@@ -1,0 +1,46 @@
+{
+  "name": "dsh-auto-uac",
+  "version": "0.1.0",
+  "description": "DSH plugin: admin_pwsh tool running PowerShell as administrator through a one-UAC elevation broker, with a permission-settings switch.",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "broker.js",
+    "render.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "keywords": [
+    "dsh-plugin"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings-general"
+      ]
+    }
+  },
+  "engines": {
+    "dsh": "^0.4.0-rc.2"
+  },
+  "scripts": {
+    "test": "node --test test/"
+  }
+}
