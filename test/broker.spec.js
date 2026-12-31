@@ -35,11 +35,12 @@ function rpc(info, method, route, body) {
 test('broker protocol: auth, exec, exit codes, kill, shutdown', { timeout: 90_000 }, async () => {
   const dataDir = path.join(HERE, '..', 'tmp', `broker-test-${crypto.randomBytes(4).toString('hex')}`)
   fs.mkdirSync(dataDir, { recursive: true })
-  const child = spawn(process.execPath, [BROKER, '--data-dir', dataDir, '--parent-pid', String(process.pid)], {
-    stdio: 'ignore',
-    windowsHide: true,
-  })
+  let child
   try {
+    child = spawn(process.execPath, [BROKER, '--data-dir', dataDir, '--parent-pid', String(process.pid)], {
+      stdio: 'ignore',
+      windowsHide: true,
+    })
     const info = await waitFor(() => {
       try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'broker.json'), 'utf8')) } catch { return null }
     }, 10_000, 'broker.json')
@@ -119,7 +120,7 @@ test('broker protocol: auth, exec, exit codes, kill, shutdown', { timeout: 90_00
     assert.equal(exited, true)
     assert.equal(fs.existsSync(path.join(dataDir, 'broker.json')), false)
   } finally {
-    if (child.exitCode === null) {
+    if (child !== undefined && child.exitCode === null) {
       child.kill()
       await sleep(500)
     }
@@ -131,16 +132,17 @@ test('broker exits when the parent process is gone', { timeout: 30_000 }, async 
   const dataDir = path.join(HERE, '..', 'tmp', `broker-orphan-${crypto.randomBytes(4).toString('hex')}`)
   fs.mkdirSync(dataDir, { recursive: true })
   // A parent pid that does not exist: the watchdog must settle within one interval.
-  const child = spawn(process.execPath, [BROKER, '--data-dir', dataDir, '--parent-pid', '999999999'], {
-    stdio: 'ignore',
-    windowsHide: true,
-  })
+  let child
   try {
+    child = spawn(process.execPath, [BROKER, '--data-dir', dataDir, '--parent-pid', '999999999'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    })
     const exited = await waitFor(() => child.exitCode !== null, 20_000, 'orphan broker exit')
     assert.equal(exited, true)
     assert.equal(fs.existsSync(path.join(dataDir, 'broker.json')), false)
   } finally {
-    if (child.exitCode === null) child.kill()
+    if (child !== undefined && child.exitCode === null) child.kill()
     fs.rmSync(dataDir, { recursive: true, force: true })
   }
 })

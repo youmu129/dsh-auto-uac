@@ -664,9 +664,13 @@ export function apply(ctx) {
     }),
   ]
 
-  // Rebuild the tool when the job registry loads or unloads while enabled.
-  ctx.inject(['jobs'], () => {
+  // Rebuild the tool when the job registry loads or unloads while enabled:
+  // with jobs it advertises run_in_background; without them it is foreground-only.
+  ctx.inject(['jobs'], (jobCtx) => {
     if (S.state === 'on') registerTool()
+    jobCtx.effect(() => () => {
+      if (S.state === 'on' && !S.disposed) registerTool()
+    })
   })
 
   ctx.effect(() => () => {

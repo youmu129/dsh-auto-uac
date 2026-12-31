@@ -77,7 +77,9 @@ window.__ModuleLoader__.load({
 
           const state = view?.state ?? 'off';
           const checked = state === 'on' || state === 'starting';
-          const disabled = busy || view === null || state === 'starting';
+          // While starting, the switch stays operable so the user can cancel
+          // a pending UAC wait from the UI (the host aborts the readiness poll).
+          const disabled = busy || view === null;
 
           const toggle = React.useCallback(async () => {
             if (disabled) return;
