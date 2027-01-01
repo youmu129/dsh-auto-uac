@@ -94,7 +94,12 @@ window.__ModuleLoader__.load({
 
         /** Shared state + toggle logic for both surfaces. */
         function useAdminUac() {
-          React.useSyncExternalStore(ctx.locale.subscribe, ctx.locale.getSnapshot);
+          // Bind the service methods: passing them unbound loses `this` when
+          // React invokes them, which crashes the slot entry (abdication).
+          React.useSyncExternalStore(
+            callback => ctx.locale.subscribe(callback),
+            () => ctx.locale.getSnapshot(),
+          );
           const [view, setView] = React.useState(null);
           const [busy, setBusy] = React.useState(false);
 
