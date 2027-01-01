@@ -1,8 +1,8 @@
 /**
  * dsh-auto-uac Host plugin.
  *
- * Owns the elevation switch (General Settings row, next to the default
- * permission row), the one-UAC broker lifecycle, and the admin_pwsh tool.
+ * Owns the elevation switch (compact toggle in the composer tool row),
+ * the one-UAC broker lifecycle, and the admin_pwsh tool.
  * admin_pwsh mirrors dsh-tool-pwsh's parameter surface and result semantics;
  * commands execute in the elevated broker instead of ctx.shell, so no DSH
  * file sandbox applies to them. The tool is registered only while the broker
@@ -93,7 +93,7 @@ function clampTimeout(value) {
 }
 
 const TOOL_DESCRIPTION = 'Execute a PowerShell command (`pwsh -Command`) with administrator privileges and return its stdout/stderr. '
-  + 'Requires the dsh-auto-uac elevation switch (Settings) to be on; each call runs in a fresh elevated pwsh process through the local broker, '
+  + 'Requires the dsh-auto-uac elevation switch (composer tool row) to be on; each call runs in a fresh elevated pwsh process through the local broker, '
   + 'and no DSH file sandbox applies to it. Prefer the ordinary pwsh tool unless administrator privileges are genuinely required. '
   + 'Each call runs in a fresh process; pass `workdir` instead of using `cd`. Paths use native Windows form (`C:\\...`); read environment variables with `$env:NAME`. '
   + 'Long output is truncated to its tail. On Windows a force-killed command settles as `[exit code: 1]` without a signal marker — treat it as an interruption, not a command failure. '
@@ -421,7 +421,7 @@ export function apply(ctx) {
       async execute(args, exec) {
         validateArgs(args)
         if (S.state !== 'on' || S.broker === null) {
-          throw new Error('admin elevation is off; ask the user to enable the dsh-auto-uac switch in Settings (a one-time UAC confirmation).')
+          throw new Error('admin elevation is off; ask the user to enable the dsh-auto-uac switch in the composer tool row (a one-time UAC confirmation).')
         }
         const presets = ctx.get('permissionPresets')
         if (presets !== undefined && exec.agent !== undefined && presets.current(exec.agent.session) === 'read-only') {
@@ -615,7 +615,7 @@ export function apply(ctx) {
     return stateView()
   }
 
-  // ---- HTTP routes for the settings switch -------------------------------
+  // ---- HTTP routes for the elevation switch ------------------------------
 
   function routeJson(res, status, value) {
     const body = JSON.stringify(value)

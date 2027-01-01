@@ -5,7 +5,7 @@ DSH 插件：为 Windows 提供「一次 UAC 确认、后续免弹窗」的管�
 ## 功能
 
 - `admin_pwsh` 工具：参数与 `pwsh` 一致（`description` / `command` / `workdir` / `timeoutMs` / `run_in_background`），命令经提权 broker 以管理员执行；前台超时转后台 job、后台 job 读取 / 停止、退出码标记等语义对齐 `pwsh`。不含 `sandbox_permissions` / `justification`（broker 执行不受 DSH 文件沙箱约束）。
-- 权限开关：主开关为输入框工具行（沙盒权限选择器旁）的紧凑「管理员」按钮；General Settings 显示偏好组另有详情行（含风险提示）。开启时弹一次 UAC，开启期间免 UAC；关闭即停止 broker；等待 UAC 时可再次点击取消。
+- 权限开关：输入框工具行（沙盒权限选择器旁）的紧凑「管理员」按钮，开启态悬停提示含风险须知。开启时弹一次 UAC，开启期间免 UAC；关闭即停止 broker；等待 UAC 时可再次点击取消。
 - 提权 broker（`broker.js`，零依赖 Node）：仅监听 `127.0.0.1` 随机端口 + Bearer token；心跳绑定 DSH 宿主进程（宿主退出或心跳超时自动退出并清理子进程）；命令审计日志。
 - 只读会话（read-only preset）拒绝 `admin_pwsh`；开关状态持久化，DSH 重启后若仍为开启会再次请求一次 UAC。
 
@@ -19,7 +19,7 @@ broker 运行期间是一个本地提权端点：**同用户的任何进程**（
 
 ## 状态
 
-- 0.1.0：首版实现（broker + 工具 + 开关 UI），待安装验证。
+- 0.1.0：首版实现（broker + 工具 + 开关 UI），已安装并实测通过（一次 UAC、High 完整性、重复调用免 UAC）。
 
 ## 开发
 

@@ -4,7 +4,7 @@ Run PowerShell as administrator from DSH with **one UAC confirmation**: turn on 
 
 ## Usage
 
-1. In the composer tool row (below the conversation, beside the sandbox permission picker), click the **Admin** toggle — or use the detail row in **Settings → General** (display group). Turning it on shows one UAC prompt (PowerShell, published by Microsoft Windows); click **Yes**. While the prompt is pending the toggle reads "UAC…" and can be clicked again to cancel.
+1. In the composer tool row (below the conversation, beside the sandbox permission picker), click the **Admin** toggle. Turning it on shows one UAC prompt (PowerShell, published by Microsoft Windows); click **Yes**. While the prompt is pending the toggle reads "UAC…" and can be clicked again to cancel. The on-state tooltip carries the same-user risk notice.
 2. The `admin_pwsh` tool appears in the agent's tool list. Use it exactly like `pwsh`:
 
    - `description` / `command` (required), `workdir`, `timeoutMs` (default 120000, cap 600000), `run_in_background`.
