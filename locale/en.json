@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Admin elevation (admin_pwsh)",
-    "description": "Adds the admin_pwsh tool: PowerShell with administrator privileges, used like pwsh. Elevation is per session: each session's Admin toggle in the composer tool row (default off) starts an elevation broker through one UAC prompt. While a session's switch is off, admin_pwsh calls ask the user — through the same approval review as ordinary commands — to allow elevation once or enable it for that session. While on, any process of the same Windows user can reach the broker — turn it off when finished.",
+    "title": "Auto UAC elevation",
+    "description": "Adds the admin_pwsh tool: PowerShell as administrator, used like pwsh. One UAC confirmation, then prompt-free elevation; per-session switch (default off), with approval-based allow-once or enable-for-session when off.",
     "detail": "docs/DETAIL.md"
   }
 }

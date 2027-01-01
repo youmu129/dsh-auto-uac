@@ -1,6 +1,6 @@
 # dsh-auto-uac
 
-DSH 插件：为 Windows 提供「一次 UAC 确认、后续免弹窗」的管理员命令执行能力。开启权限开关时经一次 UAC 启动提权 broker，开启期间 `admin_pwsh` 工具以管理员权限执行 PowerShell 命令，用法与内置 `pwsh` 工具一致。
+DSH 插件「自动 UAC 提权」：为 Windows 提供「一次 UAC 确认、后续免弹窗」的管理员命令执行能力，`admin_pwsh` 工具以管理员权限执行 PowerShell，用法与内置 `pwsh` 一致，提权按会话隔离。
 
 ## 功能
 

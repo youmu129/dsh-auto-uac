@@ -1,4 +1,4 @@
-# Admin elevation (admin_pwsh)
+# Auto UAC elevation
 
 Run PowerShell as administrator from DSH with **one UAC confirmation**: turn on the elevation switch, approve the single UAC prompt, and every `admin_pwsh` call afterwards runs elevated without further prompts.
 

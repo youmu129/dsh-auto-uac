@@ -1,7 +1,7 @@
 {
   "name": "dsh-auto-uac",
   "version": "0.1.0",
-  "description": "DSH plugin: admin_pwsh tool running PowerShell as administrator through a one-UAC elevation broker, with a composer-tool-row elevation toggle.",
+  "description": "DSH plugin: admin_pwsh runs PowerShell as administrator — one UAC confirmation, prompt-free afterwards, per-session switch.",
   "private": true,
   "type": "module",
   "exports": {
