@@ -1,13 +1,14 @@
 /**
  * dsh-auto-uac Host plugin.
  *
- * Owns the elevation switch (compact toggle in the composer tool row),
- * the one-UAC broker lifecycle, and the admin_pwsh tool.
+ * Owns the per-session elevation switch (compact toggle in the composer tool
+ * row, default off), the one-UAC broker lifecycle, and the admin_pwsh tool.
  * admin_pwsh mirrors dsh-tool-pwsh's parameter surface and result semantics;
  * commands execute in the elevated broker instead of ctx.shell, so no DSH
- * file sandbox applies to them. The tool is registered only while the broker
- * is live, and every call still passes the session tool pipeline (including
- * Auto review when selected).
+ * file sandbox applies to them. Elevation is isolated per session: a call
+ * from a session whose switch is off asks the user through the standard
+ * approval seam (allow once / enable for this session / reject). The broker
+ * lives while any session switch is on or a one-shot command still runs.
  *
  * Zero runtime dependencies; plain Node ESM.
  */
@@ -93,7 +94,7 @@ function clampTimeout(value) {
 }
 
 const TOOL_DESCRIPTION = 'Execute a PowerShell command (`pwsh -Command`) with administrator privileges and return its stdout/stderr. '
-  + 'Requires the dsh-auto-uac elevation switch (composer tool row) to be on; each call runs in a fresh elevated pwsh process through the local broker, '
+  + 'Elevation is per session (Admin toggle in the composer tool row, default off); while off, the call asks the user to approve elevation once or enable it for the session. Each call runs in a fresh elevated pwsh process through the local broker, '
   + 'and no DSH file sandbox applies to it. Prefer the ordinary pwsh tool unless administrator privileges are genuinely required. '
   + 'Each call runs in a fresh process; pass `workdir` instead of using `cd`. Paths use native Windows form (`C:\\...`); read environment variables with `$env:NAME`. '
   + 'Long output is truncated to its tail. On Windows a force-killed command settles as `[exit code: 1]` without a signal marker — treat it as an interruption, not a command failure. '
@@ -106,30 +107,23 @@ export function apply(ctx) {
     ? path.join(process.env.LOCALAPPDATA, 'dsh-auto-uac')
     : path.join(os.homedir(), '.dsh-auto-uac')
   fs.mkdirSync(dataDir, { recursive: true })
-  const stateFile = path.join(dataDir, 'state.json')
   const brokerFile = path.join(dataDir, 'broker.json')
   const launcherFile = path.join(dataDir, 'launcher.ps1')
   const pwshPath = resolvePwsh()
   const nodePath = resolveNode()
 
   const S = {
-    state: 'off', // off | starting | on | error
+    state: 'off', // broker: off | starting | on | error
     error: null,
     broker: null, // { port, token, pid }
+    sessions: new Set(), // sessionIds whose per-session admin switch is on
+    transient: 0, // approved one-shot commands still needing the broker
     toolDispose: null,
     heartbeat: null,
     heartbeatFailures: 0,
     startAbort: null,
+    startPromise: null,
     disposed: false,
-  }
-
-  function persist(enabled) {
-    try { fs.writeFileSync(stateFile, JSON.stringify({ enabled })) } catch (error) {
-      ctx.logger.warn(`auto-uac: cannot persist switch state: ${String(error)}`)
-    }
-  }
-  function readPersisted() {
-    try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')).enabled === true } catch { return false }
   }
 
   function rpc(method, route, body, broker = S.broker, timeoutMs = 10_000) {
@@ -176,13 +170,14 @@ export function apply(ctx) {
     } catch { return null }
   }
 
-  function stateView() {
+  function stateView(sessionId) {
     return {
+      session: sessionId ?? null,
+      enabled: sessionId !== undefined && S.sessions.has(sessionId),
       state: S.state,
       error: S.error,
       pid: S.broker?.pid ?? null,
       tool: S.toolDispose !== null,
-      persistedEnabled: readPersisted(),
     }
   }
 
@@ -198,15 +193,12 @@ export function apply(ctx) {
 
   function registerTool() {
     unregisterTool()
-    if (S.state !== 'on' || S.disposed) return
+    if (S.disposed) return
     try {
       S.toolDispose = ctx.tools.register(buildTool(ctx.get('jobs')))
     } catch (error) {
-      // A registration refusal degrades the switch; it must never crash the host.
+      // A registration refusal must never crash the host; the tool stays absent.
       ctx.logger.error(`auto-uac: tool registration failed: ${String(error)}`)
-      const broker = S.broker
-      loseBroker(`tool registration failed: ${String(error)}`)
-      if (broker !== null) void rpc('POST', '/shutdown', { reason: 'tool registration failed' }, broker, 2000).catch(() => {})
     }
   }
 
@@ -266,21 +258,29 @@ export function apply(ctx) {
       }
     }
 
-    function startDshJob(args, exec, workdir, attached) {
+    function startDshJob(args, exec, workdir, attached, onSettle) {
       let hooks
       const startPromise = rpc('POST', '/start', { command: args.command, cwd: workdir }).then(value => value.jobId)
-      const id = jobs.start({
-        kind: 'admin-pwsh',
-        label: args.command,
-        ...(args.description !== undefined ? { description: args.description } : {}),
-        ...(attached ? { attached: true } : {}),
-        toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
-        ...(exec.agent !== undefined ? { owner: exec.agent.id } : {}),
-        run: job => {
-          hooks = brokerJobHooks(job, exec, startPromise)
-          return hooks
-        },
-      })
+      let id
+      try {
+        id = jobs.start({
+          kind: 'admin-pwsh',
+          label: args.command,
+          ...(args.description !== undefined ? { description: args.description } : {}),
+          ...(attached ? { attached: true } : {}),
+          toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
+          ...(exec.agent !== undefined ? { owner: exec.agent.id } : {}),
+          run: job => {
+            hooks = brokerJobHooks(job, exec, startPromise)
+            if (onSettle !== undefined) void hooks.done.then(onSettle)
+            return hooks
+          },
+        })
+      } catch (error) {
+        // Admission refused: do not leave an untracked elevated command running.
+        void startPromise.then(jobId => rpc('POST', '/kill', { jobId, reason: 'job admission refused' }).catch(() => {}), () => {})
+        throw error
+      }
       return { id, startPromise, hooks: () => hooks }
     }
 
@@ -420,32 +420,92 @@ export function apply(ctx) {
       },
       async execute(args, exec) {
         validateArgs(args)
-        if (S.state !== 'on' || S.broker === null) {
-          throw new Error('admin elevation is off; ask the user to enable the dsh-auto-uac switch in the composer tool row (a one-time UAC confirmation).')
+        const session = exec.agent?.session
+        const sessionId = session?.id
+        if (sessionId === undefined) {
+          throw new Error('admin_pwsh requires a calling session; it cannot run agent-less.')
         }
         const presets = ctx.get('permissionPresets')
-        if (presets !== undefined && exec.agent !== undefined && presets.current(exec.agent.session) === 'read-only') {
+        if (presets !== undefined && presets.current(session) === 'read-only') {
           throw new Error('admin_pwsh is not available in read-only sessions; ask the user to switch the session permission preset first.')
         }
         if (args.run_in_background === true && !background) {
           throw new Error('background jobs unavailable: load @deepseek-ai/dsh-jobs and @deepseek-ai/dsh-tool-jobs')
         }
-        const sessionCwd = exec.agent === undefined ? process.cwd() : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
+        // Per-session isolation: a session whose switch is off must ask the user
+        // through the same approval seam as ordinary command review. The UI
+        // offers allow-once and enable-for-this-session; enabling flips the
+        // session flag before the answer lands, so re-check it afterwards.
+        let transient = false
+        if (!S.sessions.has(sessionId)) {
+          const approval = ctx.get('approval')
+          if (approval === undefined) {
+            throw new Error('admin elevation is off for this session and no approval service is composed; ask the user to enable the Admin toggle in the composer tool row.')
+          }
+          const outcome = await approval.request({
+            agent: exec.agent,
+            toolName: 'admin_pwsh',
+            callId: exec.callId,
+            reason: `run as administrator: ${args.command}`,
+            displayReason: {
+              en: `Run this command as administrator? Allow once, or enable admin elevation for this session. Command: ${args.command}`,
+              zh: `以管理员身份执行该命令？可提权一次，或在本会话开启管理员权限。命令：${args.command}`,
+            },
+            signal: exec.signal,
+          })
+          if (outcome === 'rejected') {
+            throw new Error('the user rejected admin elevation for this command; do not retry it elevated — use pwsh or ask the user.')
+          }
+          if (outcome === 'cancelled') {
+            exec.signal?.throwIfAborted?.()
+            throw toolAborted()
+          }
+          if (outcome !== 'allowed-once') {
+            throw new Error('admin elevation approval is unavailable (no answerer); ask the user to enable the Admin toggle in the composer tool row.')
+          }
+          transient = !S.sessions.has(sessionId)
+        }
+        const sessionCwd = await ctx.workingDirectory.ensure(exec.agent, exec.signal)
         const workdir = resolveWorkdir(args.workdir, sessionCwd) ?? process.cwd()
         const timeoutMs = clampTimeout(args.timeoutMs)
-        if (args.run_in_background === true) {
-          if (exec.signal.aborted) throw toolAborted()
-          const started = startDshJob(args, exec, workdir, false)
-          return { kind: 'background', jobId: started.id, cwd: workdir }
+        if (transient) S.transient += 1
+        let released = false
+        const release = () => {
+          if (transient && !released) { released = true; S.transient -= 1; maybeShutdown() }
         }
-        if (jobs !== undefined && promote) {
-          let attached
-          try { attached = startDshJob(args, exec, workdir, true) } catch (error) {
-            ctx.logger.warn(`auto-uac: job registration refused, running foreground with timeout kill instead: ${String(error)}`)
+        try {
+          await ensureBroker()
+          if (args.run_in_background === true) {
+            if (exec.signal.aborted) throw toolAborted()
+            const started = startDshJob(args, exec, workdir, false, release)
+            return { kind: 'background', jobId: started.id, cwd: workdir }
           }
-          if (attached !== undefined) return waitOnJob(attached, exec, workdir, timeoutMs)
+          if (jobs !== undefined && promote) {
+            let attached
+            try { attached = startDshJob(args, exec, workdir, true) } catch (error) {
+              ctx.logger.warn(`auto-uac: job registration refused, running foreground with timeout kill instead: ${String(error)}`)
+            }
+            if (attached !== undefined) {
+              const result = await waitOnJob(attached, exec, workdir, timeoutMs)
+              // Reclaim only after the final foreground read; a promoted job
+              // keeps running in the background, so release on its settlement.
+              if (result.kind === 'promoted') {
+                const hooks = attached.hooks()
+                if (hooks !== undefined) void hooks.done.then(release)
+                else release()
+              } else {
+                release()
+              }
+              return result
+            }
+          }
+          const result = await directForeground(args, exec, workdir, timeoutMs)
+          release()
+          return result
+        } catch (error) {
+          release()
+          throw error
         }
-        return directForeground(args, exec, workdir, timeoutMs)
       },
       presentCall: args => {
         if (args.run_in_background === true) {
@@ -476,6 +536,7 @@ export function apply(ctx) {
         section: 'tool:admin-pwsh',
         order: 'TOOL_PWSH',
         text: 'admin_pwsh runs elevated as administrator through the dsh-auto-uac broker; prefer pwsh unless administrator privileges are required. '
+          + 'Elevation is per session: the Admin toggle in the composer tool row enables it for that session only (default off); while off, a call asks the user to approve elevation once or enable it for the session. '
           + 'Non-zero exits are reported as `[exit code: N]` markers; investigate failures before moving on. '
           + 'On Windows a killed process settles as `[exit code: 1]` without a signal marker; treat a bare exit 1 after an interruption as a termination, not a command failure.',
       },
@@ -494,125 +555,142 @@ export function apply(ctx) {
     S.heartbeat = setInterval(() => {
       rpc('GET', '/health').then(() => { S.heartbeatFailures = 0 }, () => {
         S.heartbeatFailures += 1
-        if (S.heartbeatFailures >= 2) loseBroker('elevation broker lost (process exited or stopped responding); turn the switch off and on again to restart it (one UAC).')
+        if (S.heartbeatFailures >= 2) loseBroker('elevation broker lost (process exited or stopped responding); turn the Admin toggle off and on again to restart it (one UAC).')
       })
     }, HEARTBEAT_INTERVAL_MS)
   }
 
-  function finishEnable(broker) {
-    S.broker = broker
-    S.state = 'on'
-    S.error = null
-    S.startAbort = null
-    registerTool()
-    startHeartbeat()
-    ctx.logger.info(`auto-uac: elevation broker ready (pid ${broker.pid})`)
-  }
-
   function loseBroker(message) {
     stopHeartbeat()
-    unregisterTool()
     S.broker = null
     S.state = 'error'
     S.error = message
     ctx.logger.warn(`auto-uac: ${message}`)
   }
 
-  async function enable() {
-    if (S.disposed || S.state === 'on' || S.state === 'starting') return stateView()
-    persist(true)
+  function cancelStart() {
+    if (S.startAbort !== null) S.startAbort.cancelled = true
+    S.startAbort = null
+  }
+
+  /** Start (or reconnect) the one elevated broker; concurrent callers share one UAC. */
+  function ensureBroker() {
+    if (S.disposed) return Promise.reject(new Error('auto-uac plugin unloaded'))
+    if (S.state === 'on' && S.broker !== null) return Promise.resolve(S.broker)
+    if (S.startPromise !== null) return S.startPromise
     S.state = 'starting'
     S.error = null
-    // Reconnect path: a live broker from this DSH run needs no new UAC.
-    const existing = readBrokerFile()
-    if (existing !== null) {
-      const live = await probeBroker(existing)
-      if (live !== null && !S.disposed && S.state === 'starting') {
-        finishEnable(live)
-        return stateView()
-      }
-    }
     const abort = { cancelled: false }
     S.startAbort = abort
     const launchStartedAt = Date.now()
-    try {
-      const launcher = [
-        "$ErrorActionPreference = 'Stop'",
-        `& ${psQuote(nodePath)} ${psQuote(path.join(HERE, 'broker.js'))} '--data-dir' ${psQuote(dataDir)} '--parent-pid' ${process.pid}`,
-      ].join('\r\n')
-      fs.writeFileSync(launcherFile, launcher)
-      const startCmd = `Start-Process -FilePath ${psQuote(pwshPath)} -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',${psQuote(launcherFile)}`
-      const outer = spawn(pwshPath, ['-NoProfile', '-Command', startCmd], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
-      let outerErr = ''
-      outer.stderr.setEncoding('utf8')
-      outer.stderr.on('data', chunk => { outerErr += chunk })
-      outer.on('close', code => {
-        if (code !== 0 && S.state === 'starting' && S.startAbort === abort && !abort.cancelled) {
-          abort.cancelled = true
-          persist(false)
-          S.state = 'error'
-          S.error = `UAC launch failed (exit ${code}): ${outerErr.trim() || 'the elevation prompt was cancelled or blocked'}`
-          S.startAbort = null
+    const promise = new Promise((resolve, reject) => {
+      const settle = () => {
+        if (S.startPromise === promise) S.startPromise = null
+        if (S.startAbort === abort) S.startAbort = null
+      }
+      const fail = message => {
+        settle()
+        if (S.state === 'starting') { S.state = 'error'; S.error = message }
+        reject(new Error(message))
+      }
+      const succeed = broker => {
+        if (abort.cancelled || S.disposed) { settle(); reject(new Error('elevation start cancelled')); return }
+        settle()
+        S.broker = broker
+        S.state = 'on'
+        S.error = null
+        startHeartbeat()
+        ctx.logger.info(`auto-uac: elevation broker ready (pid ${broker.pid})`)
+        resolve(broker)
+      }
+      void (async () => {
+        // Reconnect path: a live broker from this DSH run needs no new UAC.
+        const existing = readBrokerFile()
+        if (existing !== null) {
+          const live = await probeBroker(existing)
+          if (live !== null) { succeed(live); return }
         }
-      })
-      outer.on('error', error => {
-        if (S.state === 'starting' && S.startAbort === abort && !abort.cancelled) {
-          abort.cancelled = true
-          persist(false)
-          S.state = 'error'
-          S.error = `UAC launch failed: ${String(error)}`
-          S.startAbort = null
-        }
-      })
-    } catch (error) {
-      persist(false)
-      S.state = 'error'
-      S.error = `UAC launch failed: ${String(error)}`
-      S.startAbort = null
-      return stateView()
-    }
-    // Poll for the broker the elevated launcher starts; the user may take a
-    // while to answer the UAC prompt.
-    void (async () => {
-      const deadline = Date.now() + READY_TIMEOUT_MS
-      while (!abort.cancelled && !S.disposed && S.state === 'starting' && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 500))
-        const candidate = readBrokerFile()
-        if (candidate === null || candidate.startedAt < launchStartedAt - 2000) continue
-        const live = await probeBroker(candidate)
-        if (live !== null && !abort.cancelled && !S.disposed && S.state === 'starting') {
-          finishEnable(live)
+        try {
+          const launcher = [
+            "$ErrorActionPreference = 'Stop'",
+            `& ${psQuote(nodePath)} ${psQuote(path.join(HERE, 'broker.js'))} '--data-dir' ${psQuote(dataDir)} '--parent-pid' ${process.pid}`,
+          ].join('\r\n')
+          fs.writeFileSync(launcherFile, launcher)
+          const startCmd = `Start-Process -FilePath ${psQuote(pwshPath)} -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',${psQuote(launcherFile)}`
+          const outer = spawn(pwshPath, ['-NoProfile', '-Command', startCmd], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
+          let outerErr = ''
+          outer.stderr.setEncoding('utf8')
+          outer.stderr.on('data', chunk => { outerErr += chunk })
+          outer.on('close', code => {
+            if (code !== 0 && !abort.cancelled && S.state === 'starting') fail(`UAC launch failed (exit ${code}): ${outerErr.trim() || 'the elevation prompt was cancelled or blocked'}`)
+          })
+          outer.on('error', error => {
+            if (!abort.cancelled && S.state === 'starting') fail(`UAC launch failed: ${String(error)}`)
+          })
+        } catch (error) {
+          fail(`UAC launch failed: ${String(error)}`)
           return
         }
-      }
-      if (!abort.cancelled && !S.disposed && S.state === 'starting') {
-        persist(false)
-        S.state = 'error'
-        S.error = 'timed out waiting for the UAC confirmation; turn the switch on again to retry.'
-        S.startAbort = null
-      }
-    })()
-    return stateView()
+        // Poll for the broker the elevated launcher starts; the user may take a
+        // while to answer the UAC prompt.
+        const deadline = Date.now() + READY_TIMEOUT_MS
+        while (!abort.cancelled && !S.disposed && S.state === 'starting' && Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 500))
+          const candidate = readBrokerFile()
+          if (candidate === null || candidate.startedAt < launchStartedAt - 2000) continue
+          const live = await probeBroker(candidate)
+          if (live !== null) { succeed(live); return }
+        }
+        if (abort.cancelled || S.disposed) {
+          settle()
+          if (S.state === 'starting') S.state = 'off'
+          reject(new Error('elevation start cancelled'))
+          return
+        }
+        if (S.state === 'starting') fail('timed out waiting for the UAC confirmation; try again.')
+      })()
+    })
+    S.startPromise = promise
+    return promise
   }
 
-  async function disable() {
-    if (S.startAbort !== null) S.startAbort.cancelled = true
-    S.startAbort = null
-    persist(false)
+  async function shutdownBroker(reason) {
     stopHeartbeat()
-    unregisterTool()
     const broker = S.broker
     S.broker = null
     S.state = 'off'
     S.error = null
     if (broker !== null) {
-      await rpc('POST', '/shutdown', { reason: 'switch turned off' }, broker, 3000).catch(() => {})
+      await rpc('POST', '/shutdown', { reason }, broker, 3000).catch(() => {})
       try {
         const current = readBrokerFile()
         if (current !== null && current.pid === broker.pid) fs.unlinkSync(brokerFile)
       } catch { /* broker removes it itself */ }
     }
-    return stateView()
+  }
+
+  /** Stop the broker when no session switch and no one-shot command needs it. */
+  function maybeShutdown() {
+    if (S.sessions.size > 0 || S.transient > 0 || S.disposed) return
+    if (S.state === 'starting') {
+      cancelStart()
+      S.startPromise = null
+      S.state = 'off'
+      return
+    }
+    if (S.state === 'on') void shutdownBroker('no session needs elevation any more')
+  }
+
+  function enableSession(sessionId) {
+    S.sessions.add(sessionId)
+    ensureBroker().catch(error => ctx.logger.warn(`auto-uac: ${String(error)}`))
+    return stateView(sessionId)
+  }
+
+  function disableSession(sessionId) {
+    S.sessions.delete(sessionId)
+    maybeShutdown()
+    return stateView(sessionId)
   }
 
   // ---- HTTP routes for the elevation switch ------------------------------
@@ -623,33 +701,62 @@ export function apply(ctx) {
     res.end(body)
   }
 
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const chunks = []
+      let size = 0
+      req.on('data', chunk => {
+        size += chunk.length
+        if (size > 64 * 1024) { reject(new Error('body too large')); req.destroy(); return }
+        chunks.push(chunk)
+      })
+      req.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')) } catch { resolve({}) }
+      })
+      req.on('error', reject)
+    })
+  }
+
   const routes = [
     ctx.webServer.register({
       kind: 'exact', path: '/admin-uac/state', auth: 'required',
-      handler: (_req, res) => { routeJson(res, 200, stateView()) },
+      handler: (req, res) => {
+        const session = new URL(req.url, 'http://localhost').searchParams.get('session') ?? undefined
+        routeJson(res, 200, stateView(session))
+      },
     }),
     ctx.webServer.register({
       kind: 'exact', path: '/admin-uac/enable', auth: 'required',
-      handler: async (_req, res) => { routeJson(res, 200, await enable()) },
+      handler: async (req, res) => {
+        const body = await readBody(req)
+        if (typeof body.session !== 'string' || body.session.length === 0) { routeJson(res, 400, { error: 'session required' }); return }
+        routeJson(res, 200, enableSession(body.session))
+      },
     }),
     ctx.webServer.register({
       kind: 'exact', path: '/admin-uac/disable', auth: 'required',
-      handler: async (_req, res) => { routeJson(res, 200, await disable()) },
+      handler: async (req, res) => {
+        const body = await readBody(req)
+        if (typeof body.session !== 'string' || body.session.length === 0) { routeJson(res, 400, { error: 'session required' }); return }
+        routeJson(res, 200, disableSession(body.session))
+      },
     }),
   ]
 
-  // Rebuild the tool when the job registry loads or unloads while enabled:
-  // with jobs it advertises run_in_background; without them it is foreground-only.
+  // Rebuild the tool when the job registry loads or unloads: with jobs it
+  // advertises run_in_background; without them it is foreground-only. The tool
+  // stays registered regardless of broker state so off-session calls can ask
+  // the user for elevation.
   ctx.inject(['jobs'], (jobCtx) => {
-    if (S.state === 'on') registerTool()
+    registerTool()
     jobCtx.effect(() => () => {
-      if (S.state === 'on' && !S.disposed) registerTool()
+      if (!S.disposed) registerTool()
     })
   })
 
   ctx.effect(() => () => {
     S.disposed = true
-    if (S.startAbort !== null) S.startAbort.cancelled = true
+    cancelStart()
     stopHeartbeat()
     unregisterTool()
     for (const dispose of routes) dispose()
@@ -658,5 +765,5 @@ export function apply(ctx) {
     if (broker !== null) void rpc('POST', '/shutdown', { reason: 'plugin unloaded' }, broker, 2000).catch(() => {})
   }, 'auto-uac lifecycle')
 
-  if (readPersisted()) void enable()
+  registerTool()
 }

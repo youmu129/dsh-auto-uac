@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "管理员提权（admin_pwsh）",
-    "description": "新增 admin_pwsh 工具：以管理员权限执行 PowerShell，用法与 pwsh 一致。输入框工具行的「管理员」开关经一次 UAC 启动提权 broker；开启期间 admin_pwsh 调用免 UAC 直接提权。开启期间同 Windows 用户的任何进程都可访问 broker，用完请关闭。",
+    "description": "新增 admin_pwsh 工具：以管理员权限执行 PowerShell，用法与 pwsh 一致。提权按会话隔离：每个会话输入框工具行的「管理员」开关（默认关闭）经一次 UAC 启动提权 broker。会话开关关闭时，admin_pwsh 调用走与常规命令一致的审批审查，由用户选择提权一次或在本会话开启。开启期间同 Windows 用户的任何进程都可访问 broker，用完请关闭。",
     "detail": "docs/DETAIL.md"
   }
 }
