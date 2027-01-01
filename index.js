@@ -19,6 +19,7 @@ import os from 'node:os'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { renderResult, renderPromoted, ringDelta, parseExitStatus } from './render.js'
+import { OUTPUT_SCHEMA } from './schema.js'
 
 export const name = 'auto-uac'
 export const inject = ['tools', 'webServer', 'workingDirectory', 'systemPrompt']
@@ -45,6 +46,22 @@ function resolvePwsh() {
     try { if (fs.statSync(candidate).isFile()) return candidate } catch { /* keep looking */ }
   }
   return 'powershell.exe'
+}
+
+/** Plain Node runtime for the broker: explicit override, bundled DSH runtime Node, then PATH. */
+function resolveNode() {
+  const candidates = [process.env.DSH_AUTO_UAC_NODE]
+  const runtimesDir = path.join(os.homedir(), '.dsh', 'dsh-runtimes')
+  try {
+    for (const entry of fs.readdirSync(runtimesDir)) {
+      candidates.push(path.join(runtimesDir, entry, 'dependencies', 'node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node'))
+    }
+  } catch { /* no bundled runtimes directory */ }
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string' || candidate.length === 0) continue
+    try { if (fs.statSync(candidate).isFile()) return candidate } catch { /* keep looking */ }
+  }
+  return 'node' // launcher pwsh resolves it through PATH
 }
 
 function resolveWorkdir(modelWorkdir, sessionCwd) {
@@ -93,6 +110,7 @@ export function apply(ctx) {
   const brokerFile = path.join(dataDir, 'broker.json')
   const launcherFile = path.join(dataDir, 'launcher.ps1')
   const pwshPath = resolvePwsh()
+  const nodePath = resolveNode()
 
   const S = {
     state: 'off', // off | starting | on | error
@@ -181,7 +199,15 @@ export function apply(ctx) {
   function registerTool() {
     unregisterTool()
     if (S.state !== 'on' || S.disposed) return
-    S.toolDispose = ctx.tools.register(buildTool(ctx.get('jobs')))
+    try {
+      S.toolDispose = ctx.tools.register(buildTool(ctx.get('jobs')))
+    } catch (error) {
+      // A registration refusal degrades the switch; it must never crash the host.
+      ctx.logger.error(`auto-uac: tool registration failed: ${String(error)}`)
+      const broker = S.broker
+      loseBroker(`tool registration failed: ${String(error)}`)
+      if (broker !== null) void rpc('POST', '/shutdown', { reason: 'tool registration failed' }, broker, 2000).catch(() => {})
+    }
   }
 
   function buildTool(jobs) {
@@ -363,7 +389,7 @@ export function apply(ctx) {
       description: TOOL_DESCRIPTION,
       parameters: {
         description: {
-          type: 'string',
+          type: 'string', required: true,
           description: 'Clear, concise description of what this command does in active voice, '
             + '5-10 words (shown in the UI). Examples: "ls" → "List files in current directory"; '
             + '"git status" → "Show working tree status"; "Get-Process" → "List running processes".',
@@ -379,60 +405,9 @@ export function apply(ctx) {
         ...(background ? {
           run_in_background: { type: 'boolean', description: 'Run in the background and return a job id immediately (collect with job_output, stop with job_kill). No timeout applies.' },
         } : {}),
-        required: ['description', 'command'],
       },
       output: {
-        schema: {
-          oneOf: [
-            {
-              type: 'object', additionalProperties: false,
-              properties: {
-                kind: { type: 'string', required: true, const: 'background' },
-                jobId: { type: 'string', required: true },
-                cwd: { type: 'string', required: true },
-              },
-            },
-            {
-              type: 'object', additionalProperties: false,
-              properties: {
-                kind: { type: 'string', required: true, const: 'promoted' },
-                cwd: { type: 'string', required: true },
-                jobId: { type: 'string', required: true },
-                timeoutMs: { type: 'number', required: true },
-                output: { type: 'string', required: true },
-              },
-            },
-            {
-              type: 'object', additionalProperties: false,
-              properties: {
-                kind: { type: 'string', required: true, const: 'foreground' },
-                cwd: { type: 'string', required: true },
-                exitCode: { required: true, oneOf: [{ type: 'integer' }, { type: 'null' }] },
-                signal: { required: true, oneOf: [{ type: 'string' }, { type: 'null' }] },
-                timedOut: { type: 'boolean', required: true },
-                aborted: { type: 'boolean', required: true },
-                stopped: { type: 'string' },
-                timeoutMs: { type: 'number', required: true },
-                stdout: {
-                  type: 'object', additionalProperties: false, required: true,
-                  properties: {
-                    text: { type: 'string', required: true },
-                    truncated: { type: 'boolean', required: true },
-                    spillPath: { type: 'string' },
-                  },
-                },
-                stderr: {
-                  type: 'object', additionalProperties: false, required: true,
-                  properties: {
-                    text: { type: 'string', required: true },
-                    truncated: { type: 'boolean', required: true },
-                    spillPath: { type: 'string' },
-                  },
-                },
-              },
-            },
-          ],
-        },
+        schema: OUTPUT_SCHEMA,
         render: (_args, value) => [{
           type: 'text',
           text: value.kind === 'background'
@@ -563,8 +538,7 @@ export function apply(ctx) {
     try {
       const launcher = [
         "$ErrorActionPreference = 'Stop'",
-        "$env:ELECTRON_RUN_AS_NODE = '1'",
-        `& ${psQuote(process.execPath)} ${psQuote(path.join(HERE, 'broker.js'))} '--data-dir' ${psQuote(dataDir)} '--parent-pid' ${process.pid}`,
+        `& ${psQuote(nodePath)} ${psQuote(path.join(HERE, 'broker.js'))} '--data-dir' ${psQuote(dataDir)} '--parent-pid' ${process.pid}`,
       ].join('\r\n')
       fs.writeFileSync(launcherFile, launcher)
       const startCmd = `Start-Process -FilePath ${psQuote(pwshPath)} -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',${psQuote(launcherFile)}`

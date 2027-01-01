@@ -16,6 +16,7 @@
     "client.js",
     "broker.js",
     "render.js",
+    "schema.js",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
